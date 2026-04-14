@@ -18,7 +18,9 @@ const APP = {
   lastDecision:        null,
   charts:              { timeline: null, distribution: null },
   dashboardFilterDays: 7,
-  _dashboardCache:     null
+  _dashboardCache:     null,
+  _residents:          null,
+  _tiposVeiculo:       null
 }
 
 // ── Utilidades ────────────────────────────────────────────────
@@ -433,31 +435,31 @@ function drawDashboardCharts() {
 
 async function fetchResidents() {
   try {
-    const [pessoasRes, veiculosRes, vinculosRes] = await Promise.all([
-      db.from("pessoas").select("id, nome, cpf"),
-      db.from("veiculos").select("id, placa, modelo, pessoa_id"),
-      db.from("vinculos").select("pessoa_id, unidades(identificacao, blocos(nome))")
+    const [pessoasRes, veiculosRes] = await Promise.all([
+      db.from("pessoas").select("id, nome, cpf, telefone, email").eq("ativo", true).order("nome"),
+      db.from("veiculos").select("id, placa, marca, modelo, cor, ano_modelo, pessoa_id, tipo_veiculo_id, tipos_veiculo(descricao)")
     ])
 
     if (pessoasRes.error)  throw pessoasRes.error
     if (veiculosRes.error) throw veiculosRes.error
-    if (vinculosRes.error) throw vinculosRes.error
 
-    return (pessoasRes.data || []).map(p => {
-      const veiculo = (veiculosRes.data || []).find(v => v.pessoa_id === p.id)
-      const vinculo = (vinculosRes.data || []).find(v => v.pessoa_id === p.id)
-      const unidade = vinculo?.unidades
-      const bloco   = unidade?.blocos
-      return {
-        id:          p.id,
-        nome:        p.nome,
-        cpf:         p.cpf,
-        apartamento: unidade?.identificacao || "-",
-        torre:       bloco?.nome            || "-",
-        placa:       veiculo?.placa         || "-",
-        veiculo:     veiculo?.modelo        || "-"
-      }
+    const veiculosPorPessoa = {}
+    ;(veiculosRes.data || []).forEach(v => {
+      if (!veiculosPorPessoa[v.pessoa_id]) veiculosPorPessoa[v.pessoa_id] = []
+      veiculosPorPessoa[v.pessoa_id].push(v)
     })
+
+    const residents = (pessoasRes.data || []).map(p => ({
+      id:       p.id,
+      nome:     p.nome,
+      cpf:      p.cpf,
+      telefone: p.telefone,
+      email:    p.email,
+      veiculos: veiculosPorPessoa[p.id] || []
+    }))
+
+    APP._residents = residents
+    return residents
   } catch (e) {
     showToast("Erro ao carregar clientes: " + e.message)
     console.error("fetchResidents:", e)
@@ -465,82 +467,115 @@ async function fetchResidents() {
   }
 }
 
-async function saveResident(novo) {
+async function fetchTiposVeiculo() {
   try {
-    // 1. Verifica duplicatas
-    const [cpfRes, placaRes] = await Promise.all([
-      db.from("pessoas").select("id").eq("cpf", novo.cpf).maybeSingle(),
-      db.from("veiculos").select("id").eq("placa", novo.placa).maybeSingle()
-    ])
-    if (cpfRes.error)  throw cpfRes.error
-    if (placaRes.error) throw placaRes.error
-    if (cpfRes.data)   { showToast("CPF já cadastrado.");   return false }
-    if (placaRes.data) { showToast("Placa já cadastrada."); return false }
+    const { data, error } = await db.from("tipos_veiculo").select("id, descricao").order("descricao")
+    if (error) throw error
+    APP._tiposVeiculo = data || []
+    return APP._tiposVeiculo
+  } catch (e) {
+    console.error("fetchTiposVeiculo:", e)
+    APP._tiposVeiculo = []
+    return []
+  }
+}
 
-    // 2. Busca ou cria bloco filtrado pelo estabelecimento
-    let { data: bloco, error: blocoErr } = await db.from("blocos").select("id")
-      .ilike("nome", novo.torre)
-      .eq("estabelecimento_id", ESTAB_ID)
-      .maybeSingle()
-    if (blocoErr) throw blocoErr
-
-    if (!bloco) {
-      const res = await db.from("blocos")
-        .insert({ nome: novo.torre, estabelecimento_id: ESTAB_ID })
-        .select("id").single()
-      if (res.error) throw res.error
-      bloco = res.data
+async function savePessoa(data) {
+  try {
+    if (data.cpf) {
+      const { data: existing, error: chkErr } = await db.from("pessoas")
+        .select("id").eq("cpf", data.cpf).maybeSingle()
+      if (chkErr) throw chkErr
+      if (existing) { showToast("CPF já cadastrado."); return false }
     }
 
-    // 3. Busca ou cria unidade
-    let { data: unidade, error: unidErr } = await db.from("unidades").select("id")
-      .eq("identificacao", novo.apartamento)
-      .eq("bloco_id", bloco.id)
-      .maybeSingle()
-    if (unidErr) throw unidErr
-
-    if (!unidade) {
-      const res = await db.from("unidades")
-        .insert({ identificacao: novo.apartamento, bloco_id: bloco.id })
-        .select("id").single()
-      if (res.error) throw res.error
-      unidade = res.data
-    }
-
-    // 4. Cria pessoa
-    const pessoaRes = await db.from("pessoas")
-      .insert({ nome: novo.nome, cpf: novo.cpf })
-      .select("id").single()
-    if (pessoaRes.error) throw pessoaRes.error
-    const pessoaId = pessoaRes.data.id
-
-    // 5. Vínculo pessoa <-> unidade (tipo_vinculo_id=1 = morador)
-    const vinRes = await db.from("vinculos").insert({
-      pessoa_id:       pessoaId,
-      unidade_id:      unidade.id,
-      tipo_vinculo_id: 1
+    const { error } = await db.from("pessoas").insert({
+      nome:     data.nome,
+      cpf:      data.cpf     || null,
+      telefone: data.telefone || null,
+      email:    data.email   || null
     })
-    if (vinRes.error) throw vinRes.error
+    if (error) throw error
 
-    // 6. Cria veículo (tipo_veiculo_id=1 = carro)
-    const veiRes = await db.from("veiculos").insert({
-      placa:           novo.placa,
-      modelo:          novo.veiculo || null,
-      pessoa_id:       pessoaId,
-      tipo_veiculo_id: 1
-    })
-    if (veiRes.error) throw veiRes.error
-
-    showToast("Cadastro salvo com sucesso!", "ok")
+    showToast("Morador cadastrado com sucesso!", "ok")
     return true
   } catch (e) {
-    showToast("Erro ao salvar cadastro: " + e.message)
-    console.error("saveResident:", e)
+    showToast("Erro ao cadastrar morador: " + e.message)
+    console.error("savePessoa:", e)
     return false
   }
 }
 
-async function deleteResident(pessoaId) {
+async function saveVeiculo(data) {
+  try {
+    if (data.placa) {
+      const { data: existing, error: chkErr } = await db.from("veiculos")
+        .select("id").eq("placa", data.placa).maybeSingle()
+      if (chkErr) throw chkErr
+      if (existing) { showToast("Placa já cadastrada."); return false }
+    }
+
+    const { error } = await db.from("veiculos").insert({
+      placa:           data.placa,
+      marca:           data.marca      || null,
+      modelo:          data.modelo     || null,
+      cor:             data.cor        || null,
+      ano_modelo:      data.ano_modelo ? parseInt(data.ano_modelo) : null,
+      pessoa_id:       data.pessoa_id  ? parseInt(data.pessoa_id)  : null,
+      tipo_veiculo_id: data.tipo_veiculo_id ? parseInt(data.tipo_veiculo_id) : null
+    })
+    if (error) throw error
+
+    showToast("Veículo cadastrado com sucesso!", "ok")
+    return true
+  } catch (e) {
+    showToast("Erro ao cadastrar veículo: " + e.message)
+    console.error("saveVeiculo:", e)
+    return false
+  }
+}
+
+async function updatePessoa(id, data) {
+  try {
+    const { error } = await db.from("pessoas").update({
+      nome:     data.nome,
+      cpf:      data.cpf      || null,
+      telefone: data.telefone || null,
+      email:    data.email    || null
+    }).eq("id", id)
+    if (error) throw error
+
+    showToast("Morador atualizado com sucesso!", "ok")
+    return true
+  } catch (e) {
+    showToast("Erro ao atualizar morador: " + e.message)
+    console.error("updatePessoa:", e)
+    return false
+  }
+}
+
+async function updateVeiculo(id, data) {
+  try {
+    const { error } = await db.from("veiculos").update({
+      placa:           data.placa,
+      marca:           data.marca      || null,
+      modelo:          data.modelo     || null,
+      cor:             data.cor        || null,
+      ano_modelo:      data.ano_modelo ? parseInt(data.ano_modelo) : null,
+      tipo_veiculo_id: data.tipo_veiculo_id ? parseInt(data.tipo_veiculo_id) : null
+    }).eq("id", id)
+    if (error) throw error
+
+    showToast("Veículo atualizado com sucesso!", "ok")
+    return true
+  } catch (e) {
+    showToast("Erro ao atualizar veículo: " + e.message)
+    console.error("updateVeiculo:", e)
+    return false
+  }
+}
+
+async function deletePessoa(pessoaId) {
   try {
     const [vinRes, veiRes] = await Promise.all([
       db.from("vinculos").delete().eq("pessoa_id", pessoaId),
@@ -552,62 +587,200 @@ async function deleteResident(pessoaId) {
     const pRes = await db.from("pessoas").delete().eq("id", pessoaId)
     if (pRes.error) throw pRes.error
 
-    showToast("Cadastro removido.", "ok")
+    showToast("Morador removido com sucesso.", "ok")
     return true
   } catch (e) {
-    showToast("Erro ao remover cadastro: " + e.message)
-    console.error("deleteResident:", e)
+    showToast("Erro ao remover morador: " + e.message)
+    console.error("deletePessoa:", e)
+    return false
+  }
+}
+
+async function deleteVeiculo(veiculoId) {
+  try {
+    const { error } = await db.from("veiculos").delete().eq("id", veiculoId)
+    if (error) throw error
+
+    showToast("Veículo removido com sucesso.", "ok")
+    return true
+  } catch (e) {
+    showToast("Erro ao remover veículo: " + e.message)
+    console.error("deleteVeiculo:", e)
     return false
   }
 }
 
 async function renderCadastroAdmin() {
-  const residents = await fetchResidents()
+  const [residents, tiposVeiculo] = await Promise.all([
+    fetchResidents(),
+    fetchTiposVeiculo()
+  ])
+
+  const pessoaOptions = residents.map(r =>
+    `<option value="${r.id}">${r.nome}${r.cpf ? " — CPF: " + formatCPF(r.cpf) : ""}</option>`
+  ).join("")
+
+  const tipoOptions = tiposVeiculo.map(t =>
+    `<option value="${t.id}">${t.descricao}</option>`
+  ).join("")
+
+  const tipoOptionsEdit = `<option value="">Selecione o tipo</option>` +
+    tiposVeiculo.map(t => `<option value="${t.id}">${t.descricao}</option>`).join("")
+
   return `
-    <div class="card">
-      <div class="card-head">Novo Cliente / Veiculo</div>
-      <div class="card-body">
-        <form id="residentForm" class="grid-2">
-          <div><label class="login-sub">Nome completo</label><input required id="fNome" class="input" /></div>
-          <div><label class="login-sub">CPF</label><input required id="fCpf" class="input" maxlength="14" /></div>
-          <div><label class="login-sub">Apartamento</label><input required id="fApto" class="input" /></div>
-          <div><label class="login-sub">Torre</label><input required id="fTorre" class="input" /></div>
-          <div><label class="login-sub">Placa</label><input required id="fPlaca" class="input mono" maxlength="7" /></div>
-          <div><label class="login-sub">Veiculo</label><input id="fVeiculo" class="input" /></div>
-          <div><label class="login-sub">Vaga</label><input id="fVaga" class="input" /></div>
-          <div style="display:flex; align-items:end;"><button class="btn primary" type="submit">Salvar Cadastro</button></div>
+    <!-- ── Modal: Editar Morador ────────────────────────────── -->
+    <div id="modalEditPessoa"
+      style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);
+             z-index:1000;align-items:center;justify-content:center;padding:16px;">
+      <div style="background:#fff;border-radius:16px;padding:24px;width:100%;
+                  max-width:520px;max-height:90vh;overflow-y:auto;
+                  box-shadow:0 20px 60px rgba(0,0,0,.25);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+          <strong style="font-size:15px;">Editar Morador</strong>
+          <button id="closeModalPessoa" class="btn" style="padding:4px 10px;">✕</button>
+        </div>
+        <form id="editPessoaForm" class="grid-2" style="gap:10px;">
+          <input type="hidden" id="editPessoaId">
+          <div><label class="login-sub">Nome completo *</label><input required id="ePNome" class="input"></div>
+          <div><label class="login-sub">CPF</label><input id="ePCpf" class="input" maxlength="14" placeholder="000.000.000-00"></div>
+          <div><label class="login-sub">Telefone</label><input id="ePTel" class="input" placeholder="(11) 99999-9999"></div>
+          <div><label class="login-sub">Email</label><input id="ePEmail" type="email" class="input" placeholder="email@exemplo.com"></div>
+          <div style="grid-column:1/-1;display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+            <button type="button" id="cancelModalPessoa" class="btn">Cancelar</button>
+            <button type="submit" id="submitEditPessoa" class="btn primary">Atualizar Morador</button>
+          </div>
         </form>
       </div>
     </div>
+
+    <!-- ── Modal: Editar Veículo ─────────────────────────────── -->
+    <div id="modalEditVeiculo"
+      style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);
+             z-index:1000;align-items:center;justify-content:center;padding:16px;">
+      <div style="background:#fff;border-radius:16px;padding:24px;width:100%;
+                  max-width:520px;max-height:90vh;overflow-y:auto;
+                  box-shadow:0 20px 60px rgba(0,0,0,.25);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+          <strong style="font-size:15px;">Editar Veículo</strong>
+          <button id="closeModalVeiculo" class="btn" style="padding:4px 10px;">✕</button>
+        </div>
+        <form id="editVeiculoForm" class="grid-2" style="gap:10px;">
+          <input type="hidden" id="editVeiculoId">
+          <div><label class="login-sub">Placa *</label><input required id="eVPlaca" class="input mono" maxlength="7" placeholder="ABC1D23"></div>
+          <div>
+            <label class="login-sub">Tipo de Veículo</label>
+            <select id="eVTipo" class="input">${tipoOptionsEdit}</select>
+          </div>
+          <div><label class="login-sub">Marca</label><input id="eVMarca" class="input" placeholder="Ex: Toyota"></div>
+          <div><label class="login-sub">Modelo</label><input id="eVModelo" class="input" placeholder="Ex: Corolla"></div>
+          <div><label class="login-sub">Cor</label><input id="eVCor" class="input" placeholder="Ex: Prata"></div>
+          <div><label class="login-sub">Ano</label><input id="eVAno" class="input" type="number" min="1900" max="2100" placeholder="${new Date().getFullYear()}"></div>
+          <div style="grid-column:1/-1;display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+            <button type="button" id="cancelModalVeiculo" class="btn">Cancelar</button>
+            <button type="submit" id="submitEditVeiculo" class="btn primary">Atualizar Veículo</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ── Formulários de cadastro ───────────────────────────── -->
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">Cadastrar Novo Morador</div>
+        <div class="card-body">
+          <form id="pessoaForm" style="display:flex;flex-direction:column;gap:10px;">
+            <div><label class="login-sub">Nome completo *</label><input required id="fNome" class="input" placeholder="Nome completo"></div>
+            <div><label class="login-sub">CPF *</label><input required id="fCpf" class="input" maxlength="14" placeholder="000.000.000-00"></div>
+            <div><label class="login-sub">Telefone</label><input id="fTel" class="input" placeholder="(11) 99999-9999"></div>
+            <div><label class="login-sub">Email</label><input id="fEmail" type="email" class="input" placeholder="email@exemplo.com"></div>
+            <button class="btn primary" type="submit">Salvar Morador</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">Cadastrar Novo Veículo</div>
+        <div class="card-body">
+          <form id="veiculoForm" style="display:flex;flex-direction:column;gap:10px;">
+            <div>
+              <label class="login-sub">Morador *</label>
+              <select required id="fVPessoa" class="input">
+                <option value="">Selecione o morador</option>
+                ${pessoaOptions}
+              </select>
+            </div>
+            <div><label class="login-sub">Placa *</label><input required id="fVPlaca" class="input mono" maxlength="7" placeholder="ABC1D23"></div>
+            <div>
+              <label class="login-sub">Tipo de Veículo</label>
+              <select id="fVTipo" class="input">
+                <option value="">Selecione o tipo</option>
+                ${tipoOptions}
+              </select>
+            </div>
+            <div><label class="login-sub">Marca</label><input id="fVMarca" class="input" placeholder="Ex: Toyota"></div>
+            <div><label class="login-sub">Modelo</label><input id="fVModelo" class="input" placeholder="Ex: Corolla"></div>
+            <div><label class="login-sub">Cor</label><input id="fVCor" class="input" placeholder="Ex: Prata"></div>
+            <div><label class="login-sub">Ano</label><input id="fVAno" class="input" type="number" min="1900" max="2100" placeholder="${new Date().getFullYear()}"></div>
+            <button class="btn primary" type="submit">Salvar Veículo</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
-      <div class="card-head">Clientes Cadastrados</div>
+      <div class="card-head">Clientes Cadastrados (${residents.length})</div>
       <div class="card-body table-wrap">
         ${renderResidentsTable(residents, true)}
       </div>
     </div>`
 }
 
-function renderResidentsTable(residents, allowDelete) {
+function renderResidentsTable(residents, allowEdit) {
   if (!residents.length) return `<div class="empty">Nenhum cliente cadastrado.</div>`
   return `
     <table>
       <thead>
         <tr>
-          <th>Nome</th><th>CPF</th><th>Apto</th><th>Torre</th><th>Placa</th><th>Veiculo</th><th>Vaga</th>
-          ${allowDelete ? "<th>Acoes</th>" : ""}
+          <th>Nome</th>
+          <th>CPF</th>
+          <th>Telefone</th>
+          <th>Email</th>
+          <th>Veículos</th>
+          ${allowEdit ? "<th>Ações</th>" : ""}
         </tr>
       </thead>
       <tbody>
         ${residents.map(r => `
           <tr>
-            <td>${r.nome}</td>
-            <td class="mono">${formatCPF(r.cpf)}</td>
-            <td>${r.apartamento}</td>
-            <td>${r.torre}</td>
-            <td class="mono">${r.placa}</td>
-            <td>${r.veiculo || "-"}</td>
-            <td>-</td>
-            ${allowDelete ? `<td><button class="btn" data-del="${r.id}">Excluir</button></td>` : ""}
+            <td><strong>${r.nome}</strong></td>
+            <td class="mono">${r.cpf ? formatCPF(r.cpf) : "-"}</td>
+            <td>${r.telefone || "-"}</td>
+            <td style="font-size:12px;">${r.email || "-"}</td>
+            <td>
+              ${r.veiculos.length
+                ? r.veiculos.map(v => `
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                      <span class="mono" style="font-weight:600;font-size:13px;">${v.placa}</span>
+                      <span style="color:var(--muted);font-size:11px;">
+                        ${[v.marca, v.modelo, v.cor, v.ano_modelo].filter(Boolean).join(" · ") || ""}
+                        ${v.tipos_veiculo ? "· " + v.tipos_veiculo.descricao : ""}
+                      </span>
+                      ${allowEdit ? `
+                        <button class="btn" style="padding:2px 8px;font-size:11px;"
+                          data-edit-vei="${v.id}">Editar</button>
+                        <button class="btn err" style="padding:2px 8px;font-size:11px;"
+                          data-del-vei="${v.id}">Excluir</button>
+                      ` : ""}
+                    </div>`).join("")
+                : `<span style="color:var(--muted);font-size:12px;">Nenhum veículo</span>`}
+            </td>
+            ${allowEdit ? `
+              <td>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button class="btn" data-edit-pessoa="${r.id}">Editar</button>
+                  <button class="btn err" data-del-pessoa="${r.id}">Excluir</button>
+                </div>
+              </td>` : ""}
           </tr>`).join("")}
       </tbody>
     </table>`
@@ -623,6 +796,7 @@ async function renderResidentsReadOnly() {
       </div>
     </div>`
 }
+
 
 // ── Histórico de Acessos ──────────────────────────────────────
 
@@ -985,52 +1159,216 @@ async function renderView() {
 // ── bindViewActions ───────────────────────────────────────────
 
 function bindViewActions() {
-  // ── Formulário de cadastro de moradores
-  const residentForm = document.getElementById("residentForm")
-  if (residentForm) {
-    const cpfInput   = document.getElementById("fCpf")
-    const placaInput = document.getElementById("fPlaca")
+  // ── Formulário de cadastro de moradores (pessoa) ──────────
+  const pessoaForm = document.getElementById("pessoaForm")
+  if (pessoaForm) {
+    const cpfInput = document.getElementById("fCpf")
+    cpfInput.addEventListener("input", () => cpfInput.value = formatCPF(cpfInput.value))
 
-    cpfInput.addEventListener("input",   () => cpfInput.value   = formatCPF(cpfInput.value))
-    placaInput.addEventListener("input", () => placaInput.value = onlyPlate(placaInput.value))
-
-    residentForm.addEventListener("submit", async (e) => {
+    pessoaForm.addEventListener("submit", async (e) => {
       e.preventDefault()
-      const btn = residentForm.querySelector("[type=submit]")
+      const btn = pessoaForm.querySelector("[type=submit]")
       btn.disabled    = true
       btn.textContent = "Salvando..."
 
-      const novo = {
-        nome:        document.getElementById("fNome").value.trim(),
-        cpf:         document.getElementById("fCpf").value.replace(/\D/g, ""),
-        apartamento: document.getElementById("fApto").value.trim(),
-        torre:       document.getElementById("fTorre").value.trim().toUpperCase(),
-        placa:       onlyPlate(document.getElementById("fPlaca").value),
-        veiculo:     document.getElementById("fVeiculo").value.trim()
-      }
-
-      if (novo.cpf.length !== 11) {
-        showToast("CPF deve ter 11 digitos.")
-        btn.disabled = false; btn.textContent = "Salvar Cadastro"
-        return
-      }
-      if (novo.placa.length < 7) {
-        showToast("Placa invalida (minimo 7 caracteres).")
-        btn.disabled = false; btn.textContent = "Salvar Cadastro"
+      const cpf = document.getElementById("fCpf").value.replace(/\D/g, "")
+      if (cpf.length !== 11) {
+        showToast("CPF deve ter 11 dígitos.")
+        btn.disabled = false; btn.textContent = "Salvar Morador"
         return
       }
 
-      const ok = await saveResident(novo)
-      if (ok) { residentForm.reset(); await renderView() }
-      else    { btn.disabled = false; btn.textContent = "Salvar Cadastro" }
-    })
-
-    document.querySelectorAll("[data-del]").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        if (!confirm("Deseja remover este cadastro?")) return
-        const ok = await deleteResident(btn.dataset.del)
-        if (ok) await renderView()
+      const ok = await savePessoa({
+        nome:     document.getElementById("fNome").value.trim(),
+        cpf,
+        telefone: document.getElementById("fTel").value.trim(),
+        email:    document.getElementById("fEmail").value.trim()
       })
+
+      if (ok) { pessoaForm.reset(); await renderView() }
+      else    { btn.disabled = false; btn.textContent = "Salvar Morador" }
+    })
+  }
+
+  // ── Formulário de cadastro de veículo ──────────────────────
+  const veiculoForm = document.getElementById("veiculoForm")
+  if (veiculoForm) {
+    const vPlacaInput = document.getElementById("fVPlaca")
+    vPlacaInput.addEventListener("input", () => vPlacaInput.value = onlyPlate(vPlacaInput.value))
+
+    veiculoForm.addEventListener("submit", async (e) => {
+      e.preventDefault()
+      const btn = veiculoForm.querySelector("[type=submit]")
+      btn.disabled    = true
+      btn.textContent = "Salvando..."
+
+      const placa     = onlyPlate(document.getElementById("fVPlaca").value)
+      const pessoa_id = document.getElementById("fVPessoa").value
+
+      if (!pessoa_id) {
+        showToast("Selecione o morador.")
+        btn.disabled = false; btn.textContent = "Salvar Veículo"
+        return
+      }
+      if (placa.length < 7) {
+        showToast("Placa inválida (mínimo 7 caracteres).")
+        btn.disabled = false; btn.textContent = "Salvar Veículo"
+        return
+      }
+
+      const ok = await saveVeiculo({
+        placa,
+        pessoa_id,
+        tipo_veiculo_id: document.getElementById("fVTipo").value  || null,
+        marca:           document.getElementById("fVMarca").value.trim(),
+        modelo:          document.getElementById("fVModelo").value.trim(),
+        cor:             document.getElementById("fVCor").value.trim(),
+        ano_modelo:      document.getElementById("fVAno").value    || null
+      })
+
+      if (ok) { veiculoForm.reset(); await renderView() }
+      else    { btn.disabled = false; btn.textContent = "Salvar Veículo" }
+    })
+  }
+
+  // ── Excluir morador ────────────────────────────────────────
+  document.querySelectorAll("[data-del-pessoa]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("Deseja remover este morador e todos os seus veículos?")) return
+      const ok = await deletePessoa(btn.dataset.delPessoa)
+      if (ok) await renderView()
+    })
+  })
+
+  // ── Excluir veículo ────────────────────────────────────────
+  document.querySelectorAll("[data-del-vei]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("Deseja remover este veículo?")) return
+      const ok = await deleteVeiculo(btn.dataset.delVei)
+      if (ok) await renderView()
+    })
+  })
+
+  // ── Editar morador — abrir modal ───────────────────────────
+  document.querySelectorAll("[data-edit-pessoa]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id     = parseInt(btn.dataset.editPessoa)
+      const pessoa = (APP._residents || []).find(r => r.id === id)
+      if (!pessoa) return
+
+      document.getElementById("editPessoaId").value  = id
+      document.getElementById("ePNome").value         = pessoa.nome     || ""
+      document.getElementById("ePCpf").value          = pessoa.cpf      ? formatCPF(pessoa.cpf) : ""
+      document.getElementById("ePTel").value          = pessoa.telefone || ""
+      document.getElementById("ePEmail").value        = pessoa.email    || ""
+
+      const modal = document.getElementById("modalEditPessoa")
+      modal.style.display = "flex"
+    })
+  })
+
+  // ── Editar veículo — abrir modal ───────────────────────────
+  document.querySelectorAll("[data-edit-vei]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id      = parseInt(btn.dataset.editVei)
+      const veiculo = (APP._residents || [])
+        .flatMap(r => r.veiculos)
+        .find(v => v.id === id)
+      if (!veiculo) return
+
+      document.getElementById("editVeiculoId").value = id
+      document.getElementById("eVPlaca").value       = veiculo.placa     || ""
+      document.getElementById("eVTipo").value        = veiculo.tipo_veiculo_id || ""
+      document.getElementById("eVMarca").value       = veiculo.marca     || ""
+      document.getElementById("eVModelo").value      = veiculo.modelo    || ""
+      document.getElementById("eVCor").value         = veiculo.cor       || ""
+      document.getElementById("eVAno").value         = veiculo.ano_modelo || ""
+
+      const modal = document.getElementById("modalEditVeiculo")
+      modal.style.display = "flex"
+    })
+  })
+
+  // ── Fechar modais ──────────────────────────────────────────
+  const closeModalPessoa  = document.getElementById("closeModalPessoa")
+  const cancelModalPessoa = document.getElementById("cancelModalPessoa")
+  const modalPessoa       = document.getElementById("modalEditPessoa")
+  if (closeModalPessoa)  closeModalPessoa.addEventListener("click",  () => { modalPessoa.style.display = "none" })
+  if (cancelModalPessoa) cancelModalPessoa.addEventListener("click", () => { modalPessoa.style.display = "none" })
+  if (modalPessoa) modalPessoa.addEventListener("click", e => { if (e.target === modalPessoa) modalPessoa.style.display = "none" })
+
+  const closeModalVeiculo  = document.getElementById("closeModalVeiculo")
+  const cancelModalVeiculo = document.getElementById("cancelModalVeiculo")
+  const modalVeiculo       = document.getElementById("modalEditVeiculo")
+  if (closeModalVeiculo)  closeModalVeiculo.addEventListener("click",  () => { modalVeiculo.style.display = "none" })
+  if (cancelModalVeiculo) cancelModalVeiculo.addEventListener("click", () => { modalVeiculo.style.display = "none" })
+  if (modalVeiculo) modalVeiculo.addEventListener("click", e => { if (e.target === modalVeiculo) modalVeiculo.style.display = "none" })
+
+  // ── Submit: editar morador ─────────────────────────────────
+  const editPessoaForm = document.getElementById("editPessoaForm")
+  if (editPessoaForm) {
+    const ePCpfInput = document.getElementById("ePCpf")
+    ePCpfInput.addEventListener("input", () => ePCpfInput.value = formatCPF(ePCpfInput.value))
+
+    editPessoaForm.addEventListener("submit", async (e) => {
+      e.preventDefault()
+      const btn = document.getElementById("submitEditPessoa")
+      btn.disabled    = true
+      btn.textContent = "Salvando..."
+
+      const id  = parseInt(document.getElementById("editPessoaId").value)
+      const cpf = document.getElementById("ePCpf").value.replace(/\D/g, "")
+
+      if (cpf && cpf.length !== 11) {
+        showToast("CPF deve ter 11 dígitos.")
+        btn.disabled = false; btn.textContent = "Atualizar Morador"
+        return
+      }
+
+      const ok = await updatePessoa(id, {
+        nome:     document.getElementById("ePNome").value.trim(),
+        cpf:      cpf || null,
+        telefone: document.getElementById("ePTel").value.trim(),
+        email:    document.getElementById("ePEmail").value.trim()
+      })
+
+      btn.disabled = false; btn.textContent = "Atualizar Morador"
+      if (ok) { modalPessoa.style.display = "none"; await renderView() }
+    })
+  }
+
+  // ── Submit: editar veículo ─────────────────────────────────
+  const editVeiculoForm = document.getElementById("editVeiculoForm")
+  if (editVeiculoForm) {
+    const eVPlacaInput = document.getElementById("eVPlaca")
+    eVPlacaInput.addEventListener("input", () => eVPlacaInput.value = onlyPlate(eVPlacaInput.value))
+
+    editVeiculoForm.addEventListener("submit", async (e) => {
+      e.preventDefault()
+      const btn   = document.getElementById("submitEditVeiculo")
+      btn.disabled    = true
+      btn.textContent = "Salvando..."
+
+      const id    = parseInt(document.getElementById("editVeiculoId").value)
+      const placa = onlyPlate(document.getElementById("eVPlaca").value)
+
+      if (placa.length < 7) {
+        showToast("Placa inválida (mínimo 7 caracteres).")
+        btn.disabled = false; btn.textContent = "Atualizar Veículo"
+        return
+      }
+
+      const ok = await updateVeiculo(id, {
+        placa,
+        tipo_veiculo_id: document.getElementById("eVTipo").value   || null,
+        marca:           document.getElementById("eVMarca").value.trim(),
+        modelo:          document.getElementById("eVModelo").value.trim(),
+        cor:             document.getElementById("eVCor").value.trim(),
+        ano_modelo:      document.getElementById("eVAno").value     || null
+      })
+
+      btn.disabled = false; btn.textContent = "Atualizar Veículo"
+      if (ok) { modalVeiculo.style.display = "none"; await renderView() }
     })
   }
 
