@@ -1,7 +1,4 @@
-// ═══════════════════════════════════════════════════════════════
-//  VisionGate — Supabase integration
-// ═══════════════════════════════════════════════════════════════
-
+// integração com supabase
 const { createClient } = supabase
 const db = createClient(
   'https://blulbaobttmwewxvttql.supabase.co',
@@ -23,8 +20,7 @@ const APP = {
   _tiposVeiculo:       null
 }
 
-// ── Utilidades ────────────────────────────────────────────────
-
+// utilitários
 function formatCPF(v) {
   const d = (v || "").replace(/\D/g, "").slice(0, 11)
   return d
@@ -118,14 +114,12 @@ function groupLogsByDay(logs, days) {
   return { labels, allowedData, deniedData }
 }
 
-// ── Sessão (localStorage) ─────────────────────────────────────
-
+// sessão local
 function getSession()  { try { return JSON.parse(localStorage.getItem(SESSION_KEY)) } catch { return null } }
 function setSession(u) { localStorage.setItem(SESSION_KEY, JSON.stringify(u)) }
 function clearSession(){ localStorage.removeItem(SESSION_KEY) }
 
-// ── Autenticação ──────────────────────────────────────────────
-
+// autenticação
 async function login() {
   const loginInput = document.getElementById("loginUsuario").value.trim()
   const passInput  = document.getElementById("loginSenha").value.trim()
@@ -196,8 +190,7 @@ async function showApp() {
   await renderView()
 }
 
-// ── Navegação ─────────────────────────────────────────────────
-
+// navegação
 function navItemsByRole(role) {
   if (role === "admin") {
     return [
@@ -230,8 +223,7 @@ function renderNav() {
   })
 }
 
-// ── Monitor de Placas ─────────────────────────────────────────
-
+// monitor de placas
 async function detectPlate(placa) {
   const clean = onlyPlate(placa)
   APP.lastDetection = null
@@ -317,8 +309,7 @@ async function denyAccess() {
   await renderView()
 }
 
-// ── Dashboard ─────────────────────────────────────────────────
-
+// dashboard
 async function renderDashboard() {
   const minDate = getFilterDateISO(APP.dashboardFilterDays)
 
@@ -431,8 +422,7 @@ function drawDashboardCharts() {
   })
 }
 
-// ── Cadastro de Clientes ──────────────────────────────────────
-
+// cadastro de clientes
 async function fetchResidents() {
   try {
     const [pessoasRes, veiculosRes] = await Promise.all([
@@ -798,8 +788,7 @@ async function renderResidentsReadOnly() {
 }
 
 
-// ── Histórico de Acessos ──────────────────────────────────────
-
+// histórico de acessos
 async function renderLogs() {
   try {
     const { data, error } = await db
@@ -844,8 +833,7 @@ async function renderLogs() {
   }
 }
 
-// ── Monitor Porteiro ──────────────────────────────────────────
-
+// monitor porteiro
 function renderMonitorPorteiro() {
   const d        = APP.lastDetection
   const decision = APP.lastDecision
@@ -922,8 +910,7 @@ function renderMonitorPorteiro() {
     </div>`
 }
 
-// ── Câmeras ───────────────────────────────────────────────────
-
+// câmeras
 async function fetchCameras() {
   try {
     const { data, error } = await db
@@ -1023,8 +1010,7 @@ async function renderCameras() {
     </div>`
 }
 
-// ── Autorizações Temporárias ──────────────────────────────────
-
+// autorizações temporárias
 async function fetchAutorizacoes() {
   try {
     const { data, error } = await db
@@ -1122,8 +1108,7 @@ async function renderAutorizacoes() {
     </div>`
 }
 
-// ── renderView ────────────────────────────────────────────────
-
+// render view
 async function renderView() {
   const titleMap = {
     dashboard:    "Visao Geral",
@@ -1156,10 +1141,9 @@ async function renderView() {
   if (APP.currentView === "dashboard") drawDashboardCharts()
 }
 
-// ── bindViewActions ───────────────────────────────────────────
-
+// bind view actions
 function bindViewActions() {
-  // ── Formulário de cadastro de moradores (pessoa) ──────────
+  // form cadastro moradores
   const pessoaForm = document.getElementById("pessoaForm")
   if (pessoaForm) {
     const cpfInput = document.getElementById("fCpf")
@@ -1190,7 +1174,7 @@ function bindViewActions() {
     })
   }
 
-  // ── Formulário de cadastro de veículo ──────────────────────
+  // form cadastro veículo
   const veiculoForm = document.getElementById("veiculoForm")
   if (veiculoForm) {
     const vPlacaInput = document.getElementById("fVPlaca")
@@ -1231,7 +1215,7 @@ function bindViewActions() {
     })
   }
 
-  // ── Excluir morador ────────────────────────────────────────
+  // excluir morador
   document.querySelectorAll("[data-del-pessoa]").forEach(btn => {
     btn.addEventListener("click", async () => {
       if (!confirm("Deseja remover este morador e todos os seus veículos?")) return
@@ -1240,7 +1224,7 @@ function bindViewActions() {
     })
   })
 
-  // ── Excluir veículo ────────────────────────────────────────
+  // excluir veículo
   document.querySelectorAll("[data-del-vei]").forEach(btn => {
     btn.addEventListener("click", async () => {
       if (!confirm("Deseja remover este veículo?")) return
@@ -1249,7 +1233,7 @@ function bindViewActions() {
     })
   })
 
-  // ── Editar morador — abrir modal ───────────────────────────
+  // editar morador
   document.querySelectorAll("[data-edit-pessoa]").forEach(btn => {
     btn.addEventListener("click", () => {
       const id     = parseInt(btn.dataset.editPessoa)
@@ -1267,7 +1251,7 @@ function bindViewActions() {
     })
   })
 
-  // ── Editar veículo — abrir modal ───────────────────────────
+  // editar veículo
   document.querySelectorAll("[data-edit-vei]").forEach(btn => {
     btn.addEventListener("click", () => {
       const id      = parseInt(btn.dataset.editVei)
@@ -1289,7 +1273,7 @@ function bindViewActions() {
     })
   })
 
-  // ── Fechar modais ──────────────────────────────────────────
+  // fechar modais
   const closeModalPessoa  = document.getElementById("closeModalPessoa")
   const cancelModalPessoa = document.getElementById("cancelModalPessoa")
   const modalPessoa       = document.getElementById("modalEditPessoa")
@@ -1304,7 +1288,7 @@ function bindViewActions() {
   if (cancelModalVeiculo) cancelModalVeiculo.addEventListener("click", () => { modalVeiculo.style.display = "none" })
   if (modalVeiculo) modalVeiculo.addEventListener("click", e => { if (e.target === modalVeiculo) modalVeiculo.style.display = "none" })
 
-  // ── Submit: editar morador ─────────────────────────────────
+  // submit editar morador
   const editPessoaForm = document.getElementById("editPessoaForm")
   if (editPessoaForm) {
     const ePCpfInput = document.getElementById("ePCpf")
@@ -1337,7 +1321,7 @@ function bindViewActions() {
     })
   }
 
-  // ── Submit: editar veículo ─────────────────────────────────
+  // submit editar veículo
   const editVeiculoForm = document.getElementById("editVeiculoForm")
   if (editVeiculoForm) {
     const eVPlacaInput = document.getElementById("eVPlaca")
@@ -1372,7 +1356,7 @@ function bindViewActions() {
     })
   }
 
-  // ── Formulário de câmeras
+  // form câmeras
   const cameraForm = document.getElementById("cameraForm")
   if (cameraForm) {
     cameraForm.addEventListener("submit", async (e) => {
@@ -1401,7 +1385,7 @@ function bindViewActions() {
     })
   }
 
-  // ── Formulário de autorizações temporárias
+  // form autorizações temporárias
   const autorizacaoForm = document.getElementById("autorizacaoForm")
   if (autorizacaoForm) {
     const atPlacaInput = document.getElementById("atPlaca")
@@ -1450,7 +1434,7 @@ function bindViewActions() {
     })
   }
 
-  // ── Monitor: detectar placa
+  // detectar placa
   const detectBtn   = document.getElementById("btnDetect")
   const detectInput = document.getElementById("detectInput")
   if (detectBtn && detectInput) {
@@ -1468,14 +1452,14 @@ function bindViewActions() {
     detectInput.addEventListener("keydown", e => { if (e.key === "Enter") doDetect() })
   }
 
-  // ── Monitor: abrir/negar portão
+  // abrir ou negar portão
   const btnOpen = document.getElementById("btnOpenGate")
   if (btnOpen) btnOpen.addEventListener("click", openGateManual)
 
   const btnDenyEl = document.getElementById("btnDeny")
   if (btnDenyEl) btnDenyEl.addEventListener("click", denyAccess)
 
-  // ── Dashboard: filtro de período
+  // filtro de período
   const btnFilter    = document.getElementById("btnApplyDashboardFilter")
   const selectFilter = document.getElementById("dashboardFilter")
   if (btnFilter && selectFilter) {
@@ -1486,8 +1470,7 @@ function bindViewActions() {
   }
 }
 
-// ── Bootstrap ─────────────────────────────────────────────────
-
+// bootstrap
 async function bootstrap() {
   document.getElementById("btnLogin").addEventListener("click", login)
   document.getElementById("loginSenha").addEventListener("keydown", e => {
